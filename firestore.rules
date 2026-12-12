@@ -13,7 +13,7 @@ service cloud.firestore {
     function isMepsUser() { 
       return isSignedIn() && 
              request.auth.token.email_verified == true &&
-             request.auth.token.email.lower().matches('.*@tc\\.meps\\.tp\\.edu\\.tw'); 
+             request.auth.token.email.lower().matches('^[^@]+@tc\\.meps\\.tp\\.edu\\.tw$'); 
     }
     function isAdmin() { 
       return isMepsUser() && (
@@ -28,11 +28,26 @@ service cloud.firestore {
       allow read: if true;
       allow create, delete: if isAdmin();
       allow update: if isAdmin() || (
-        isMepsUser() 
+        isMepsUser()
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'currentLoanId', 'activeLoan'])
         && (
-          (request.resource.data.status == 'loaned' && resource.data.status == 'available') ||
-          (request.resource.data.status == 'available' && resource.data.status == 'loaned')
+          (
+            request.resource.data.status == 'loaned'
+            && resource.data.status == 'available'
+            && request.resource.data.currentLoanId is string
+            && request.resource.data.activeLoan is map
+            && request.resource.data.activeLoan.borrowerUid == request.auth.uid
+            && !('borrowerEmail' in request.resource.data.activeLoan)
+          ) || (
+            request.resource.data.status == 'available'
+            && resource.data.status == 'loaned'
+            && request.resource.data.currentLoanId == null
+            && request.resource.data.activeLoan == null
+            && (
+              resource.data.activeLoan.borrowerUid == request.auth.uid ||
+              resource.data.activeLoan.borrowerEmail == request.auth.token.email
+            )
+          )
         )
       );
     }
@@ -63,7 +78,7 @@ service cloud.firestore {
 
     // User profiles
     match /users/{userId} {
-      allow read: if isMepsUser();
+      allow read: if isOwner(userId) || isAdmin();
       // Users can register themselves as teachers by default, but only admins can escalate to admin
       allow create: if isMepsUser() && isOwner(userId) && (
         request.resource.data.role == 'teacher' ||

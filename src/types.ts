@@ -12,8 +12,8 @@ export interface Equipment {
   activeLoan?: {
     loanDate: any; // Timestamp
     dueDate: any; // Timestamp
+    borrowerUid?: string;
     borrowerName: string;
-    borrowerEmail: string;
     handlerName?: string; // 經手人
   } | null;
 }

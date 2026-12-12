@@ -1,10 +1,21 @@
 import React, { useState, useEffect } from 'react';
 import Markdown from 'react-markdown';
-import { auth, signIn, logOut, db, getUserProfile, registerUser, UserProfile } from './lib/firebase';
+import {
+  auth,
+  signIn,
+  checkRedirectSignIn,
+  signInWithEmulatorAccount,
+  isEmulatorMode,
+  logOut,
+  db,
+  getUserProfile,
+  registerUser,
+  UserProfile,
+} from './lib/firebase';
 import { onAuthStateChanged, User } from 'firebase/auth';
-import { 
+import {
   collection, onSnapshot, query, where, addDoc, serverTimestamp, doc, updateDoc, deleteDoc,
-  orderBy, Timestamp, getDocs
+  orderBy, Timestamp, getDocs, runTransaction
 } from 'firebase/firestore';
 import { Equipment, Loan } from './types';
 import { motion, AnimatePresence } from 'motion/react';
@@ -36,6 +47,7 @@ export default function App() {
 
   // Auth Effect
   useEffect(() => {
+    checkRedirectSignIn();
     const unsubscribe = onAuthStateChanged(auth, async (u) => {
       if (u) {
         if (!u.email?.endsWith('@tc.meps.tp.edu.tw')) {
@@ -101,7 +113,9 @@ export default function App() {
     try {
       const loanDate = new Date();
       const dueDate = addDays(loanDate, 14);
-      
+      const loanRef = doc(collection(db, 'loans'));
+      const equipRef = doc(db, 'equipment', item.id);
+
       const loanData = {
         equipmentId: item.id,
         equipmentName: item.name,
@@ -114,23 +128,32 @@ export default function App() {
         status: 'active' as const
       };
 
-      const loanRef = await addDoc(collection(db, 'loans'), loanData);
-      
-      await updateDoc(doc(db, 'equipment', item.id), {
-        status: 'loaned',
-        currentLoanId: loanRef.id,
-        activeLoan: {
-          loanDate: serverTimestamp(),
-          dueDate: Timestamp.fromDate(dueDate),
-          borrowerName: loanData.userName,
-          borrowerEmail: loanData.userEmail,
-          handlerName: loanData.handlerName
+      await runTransaction(db, async (tx) => {
+        const equipSnap = await tx.get(equipRef);
+        if (!equipSnap.exists() || equipSnap.data().status !== 'available') {
+          throw new Error('EQUIPMENT_UNAVAILABLE');
         }
+        tx.set(loanRef, loanData);
+        tx.update(equipRef, {
+          status: 'loaned',
+          currentLoanId: loanRef.id,
+          activeLoan: {
+            loanDate: serverTimestamp(),
+            dueDate: Timestamp.fromDate(dueDate),
+            borrowerUid: user.uid,
+            borrowerName: loanData.userName,
+            handlerName: loanData.handlerName
+          }
+        });
       });
       alert('借用成功！請於兩週內歸還。');
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
-      alert('借用失敗，請稍後再試。');
+      if (err?.message === 'EQUIPMENT_UNAVAILABLE') {
+        alert('該設備已被其他人借走，請重新整理。');
+      } else {
+        alert('借用失敗，請稍後再試。');
+      }
     }
   };
 
@@ -172,13 +195,33 @@ export default function App() {
 
             {!loading && (
               !user ? (
-                <button 
-                  onClick={signIn}
-                  className="whitespace-nowrap px-4 py-2 bg-[#F27D26] text-[#050505] font-bold neo-brutal-container text-sm uppercase flex items-center gap-2 cursor-pointer"
-                >
-                  <img src="https://www.google.com/favicon.ico" className="w-4 h-4 bg-white rounded-full p-0.5" alt="G" />
-                  登入
-                </button>
+                <div className="flex items-center gap-2">
+                  {isEmulatorMode && (
+                    <>
+                      <button
+                        onClick={() => signInWithEmulatorAccount('jahaulin@tc.meps.tp.edu.tw', '測試管理員', 'emu-admin-1')}
+                        className="whitespace-nowrap px-3 py-2 bg-[#10B981] text-[#050505] font-bold neo-brutal-border text-xs uppercase cursor-pointer"
+                        title="Firebase Auth Emulator 管理員登入"
+                      >
+                        模擬管理員
+                      </button>
+                      <button
+                        onClick={() => signInWithEmulatorAccount('teacher@tc.meps.tp.edu.tw', '測試教師', 'emu-teacher-1')}
+                        className="whitespace-nowrap px-3 py-2 bg-[#38BDF8] text-[#050505] font-bold neo-brutal-border text-xs uppercase cursor-pointer"
+                        title="Firebase Auth Emulator 教師登入"
+                      >
+                        模擬教師
+                      </button>
+                    </>
+                  )}
+                  <button
+                    onClick={() => { void signIn(); }}
+                    className="whitespace-nowrap px-4 py-2 bg-[#F27D26] text-[#050505] font-bold neo-brutal-container text-sm uppercase flex items-center gap-2 cursor-pointer"
+                  >
+                    <img src="https://www.google.com/favicon.ico" className="w-4 h-4 bg-white rounded-full p-0.5" alt="G" />
+                    登入
+                  </button>
+                </div>
               ) : (
                 <button 
                   onClick={logOut}
@@ -442,15 +485,18 @@ function MyLoansView({ user }: { user: User; [key: string]: any }) {
     
     setIsProcessing(true);
     try {
-      await updateDoc(doc(db, 'loans', returningLoan.id), {
-        status: 'returned',
-        returnDate: serverTimestamp()
-      });
-
-      await updateDoc(doc(db, 'equipment', returningLoan.equipmentId), {
-        status: 'available',
-        currentLoanId: null,
-        activeLoan: null
+      await runTransaction(db, async (tx) => {
+        const loanRef = doc(db, 'loans', returningLoan.id);
+        const equipRef = doc(db, 'equipment', returningLoan.equipmentId);
+        tx.update(loanRef, {
+          status: 'returned',
+          returnDate: serverTimestamp()
+        });
+        tx.update(equipRef, {
+          status: 'available',
+          currentLoanId: null,
+          activeLoan: null
+        });
       });
 
       setReturningLoan(null);
@@ -584,15 +630,18 @@ function AdminPanelView({ profile }: { profile: UserProfile | null; [key: string
   const handleAdminReturn = async (loan: Loan) => {
     if (!window.confirm(`確定要幫 ${loan.userName} 歸還「${loan.equipmentName}」嗎？`)) return;
     try {
-      await updateDoc(doc(db, 'loans', loan.id), {
-        status: 'returned',
-        returnDate: serverTimestamp()
-      });
-
-      await updateDoc(doc(db, 'equipment', loan.equipmentId), {
-        status: 'available',
-        currentLoanId: null,
-        activeLoan: null
+      await runTransaction(db, async (tx) => {
+        const loanRef = doc(db, 'loans', loan.id);
+        const equipRef = doc(db, 'equipment', loan.equipmentId);
+        tx.update(loanRef, {
+          status: 'returned',
+          returnDate: serverTimestamp()
+        });
+        tx.update(equipRef, {
+          status: 'available',
+          currentLoanId: null,
+          activeLoan: null
+        });
       });
 
       alert('歸還成功！');

@@ -3,8 +3,9 @@ import { test, expect } from '@playwright/test';
 test.describe('MEPS 設備借用系統基礎測試', () => {
   test('頁面應該正確載入並顯示標題', async ({ page }) => {
     await page.goto('/');
-    
-    // 檢查主標題
+
+    // 檢查瀏覽器頁籤與主標題
+    await expect(page).toHaveTitle('MEPS 設備借用系統');
     await expect(page.locator('h1.title-text')).toContainText('MEPS');
     await expect(page.locator('.meta-label')).toContainText('設備借用系統');
   });
@@ -35,18 +36,47 @@ test.describe('MEPS 設備借用系統基礎測試', () => {
 
   test('點擊借用按鈕應該提示登入', async ({ page }) => {
     await page.goto('/');
-    
-    // 找到第一個借用按鈕並點擊
-    const borrowButton = page.getByRole('button', { name: /我要借用|登入後借用/ }).first();
-    
-    // 攔截 alert
-    page.on('dialog', async dialog => {
-      expect(dialog.message()).toContain('請先登入');
-      await dialog.dismiss();
-    });
 
-    if (await borrowButton.isVisible()) {
-      await borrowButton.click();
-    }
+    // 等待 Firestore 設備資料載入並出現可借用按鈕
+    const borrowButton = page.getByRole('button', { name: /我要借用|登入後借用/ }).first();
+    await expect(borrowButton).toBeVisible({ timeout: 10000 });
+
+    // 確實攔截並驗證 alert 訊息（先 dismiss dialog 避免 click() 阻塞死結）
+    const dialogPromise = page.waitForEvent('dialog');
+    const clickPromise = borrowButton.click();
+    const dialog = await dialogPromise;
+    expect(dialog.message()).toContain('請先登入');
+    await dialog.dismiss();
+    await clickPromise;
+  });
+
+  test('搜尋欄可正確篩選設備列表', async ({ page }) => {
+    await page.goto('/');
+
+    const firstCardTitle = page.locator('.grid h3').first();
+    await expect(firstCardTitle).toBeVisible({ timeout: 10000 });
+    const keyword = (await firstCardTitle.textContent())?.trim() || '';
+    expect(keyword.length).toBeGreaterThan(0);
+
+    const searchInput = page.getByPlaceholder('搜尋設備名稱', { exact: false });
+    await searchInput.fill('__NON_EXISTENT_EQUIPMENT_XYZ__');
+    await expect(page.locator('.grid h3')).toHaveCount(0);
+
+    await searchInput.fill(keyword);
+    await expect(page.locator('.grid h3').first()).toContainText(keyword);
+  });
+
+  test('點擊設備卡片可開啟與關閉詳情視窗', async ({ page }) => {
+    await page.goto('/');
+
+    const firstCardTitle = page.locator('.grid h3').first();
+    await expect(firstCardTitle).toBeVisible({ timeout: 10000 });
+    await firstCardTitle.click();
+
+    await expect(page.getByText('設備說明')).toBeVisible();
+    const closeButton = page.getByRole('button', { name: '關閉' });
+    await expect(closeButton).toBeVisible();
+    await closeButton.click();
+    await expect(closeButton).not.toBeVisible();
   });
 });
